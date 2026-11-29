@@ -389,9 +389,9 @@ private struct TypableValuePill: View {
 #Preview {
   ResultBearingCriteriaCardView(
     isExpanded: .constant(true),
-    coneResistanceQc: .constant(15.0),
+    coneResistanceQc: .constant(10.5),
     soilBehaviorIndexIc: .constant(1.80),
-    minLayerThickness: .constant(1.0)
+    minLayerThickness: .constant(2.0)
   )
   .padding()
   .background(Color(.systemGroupedBackground))

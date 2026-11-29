@@ -231,7 +231,7 @@ final class ResultAnalysisViewModel {
   // Bearing Layer Criteria & Slicing State
   var isBearingCriteriaCardExpanded: Bool = true
   var isBearingMapOverlayVisible: Bool = false
-  var coneResistanceQc: Double = 15.0
+  var coneResistanceQc: Double = 10.5
   var soilBehaviorIndexIc: Double = 1.80
   var selectedBearingIcText: String = "N/A"
   var minLayerThickness: Double = 2.0
@@ -477,7 +477,7 @@ final class ResultAnalysisViewModel {
   }
 
   func resetBearingCriteria() {
-    coneResistanceQc = 15.0
+    coneResistanceQc = 10.5
     soilBehaviorIndexIc = 1.80
     minLayerThickness = 2.0
     reevaluateBearingRule()
@@ -487,7 +487,7 @@ final class ResultAnalysisViewModel {
   func resetView() {
     slicingXMeters = maxSlicingXMeters
     slicingYMeters = maxSlicingYMeters
-    coneResistanceQc = 15.0
+    coneResistanceQc = 10.5
     soilBehaviorIndexIc = 1.80
     minLayerThickness = 2.0
     reevaluateBearingRule()

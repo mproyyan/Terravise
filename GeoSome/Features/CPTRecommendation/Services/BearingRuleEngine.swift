@@ -2,7 +2,7 @@ import Foundation
 
 /// Screening rule only; neither bearing capacity nor proof of a bearing stratum.
 struct BearingRuleCriteria: Sendable {
-  var qcMinimumMPa: Double = 15
+  var qcMinimumMPa: Double = 10.5
   var minimumThicknessM: Double = 2
   var minimumLateralFraction: Double = 0.05
 }
