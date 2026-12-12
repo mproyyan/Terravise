@@ -362,9 +362,17 @@ enum DQNFeatureBuilder {
       let strides = inputArray.strides.map(\.intValue)
       let ptr = inputArray.dataPointer.bindMemory(to: Float.self, capacity: inputArray.count)
 
-      let config = MLModelConfiguration()
-      config.computeUnits = .all
-      if let model = try? DQN_V4_6_A(configuration: config) {
+      let computeUnitCandidates: [MLComputeUnits] = [.all, .cpuAndGPU, .cpuOnly]
+      var loadedModel: DQN_V4_6_A?
+      for units in computeUnitCandidates {
+        let config = MLModelConfiguration()
+        config.computeUnits = units
+        if let model = try? DQN_V4_6_A(configuration: config) {
+          loadedModel = model
+          break
+        }
+      }
+      if let model = loadedModel {
         var scores: [Double] = []
         for start in stride(from: 0, to: count, by: batchCount) {
           let actual = min(batchCount, count - start)

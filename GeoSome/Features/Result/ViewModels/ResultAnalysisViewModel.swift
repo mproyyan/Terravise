@@ -136,11 +136,20 @@ final class ResultAnalysisViewModel {
     selectedBearingIcText = "N/A"
     comparedBearingPoints.removeAll()
     isCompareDataSheetActive = false
-    bearingRuleEvaluation = qcfsResult.map {
+    bearingRuleEvaluation = qcfsResult.map { qcfs in
       guard bearingIcFilterActive else {
+#if DEBUG
+        let icSource: String?
+        if case .coreML(let v) = qcfs {
+          icSource = v.icReconstruction?.inferenceSource
+        } else {
+          icSource = nil
+        }
+        print("[BearingLayer] Ic is N/A — qcfsResult=\(qcfs), icSource=\(String(describing: icSource))")
+#endif
         return .invalidInput("Hasil Bearing Layer memerlukan rekonstruksi Ic SchemaGAN yang valid dan selaras.")
       }
-      return BearingRuleService.evaluate(qcfs: $0, criteria: .init(
+      return BearingRuleService.evaluate(qcfs: qcfs, criteria: .init(
         qcMinimumMPa: coneResistanceQc, minimumThicknessM: minLayerThickness,
         minimumLateralFraction: 0.05
       ), experimentalIcMaximum: soilBehaviorIndexIc)
@@ -274,18 +283,19 @@ final class ResultAnalysisViewModel {
   }
 
   private static func currentSnapshot(_ source: Project, coordinates: [CLLocationCoordinate2D]) -> (Project, SubsurfaceVoxelVolume, QCFSInferenceResult?) {
-    var current=source
-    var reconstruction:SchemaGANReconstructionOutput?
-    var qcfs:QCFSInferenceResult?
-    if !source.cptPoints.isEmpty {
-      let result=CPTPipelineCoordinator.runPipeline(boundaryCoordinates:coordinates,cptPoints:source.cptPoints,
-        previousConsecutiveSufficientCount:0,gridPolicy:source.gridPolicy,distancePolicy:source.cptDistancePolicy,
-        assessmentProject:source,onEvaluation:{rec,output,_ in reconstruction=rec;qcfs=output})
-      current.latestRecommendation=result;current.stratigraphicEvidence=result.stratigraphicEvidence
-    } else {current.latestRecommendation=nil;current.stratigraphicEvidence=nil}
-    let volume=VoxelMeshSynthesizer.buildVolume(boundaryCoordinates:coordinates,cptPoints:source.cptPoints,
-      gridPolicy:source.gridPolicy,evaluatedReconstruction:reconstruction)
-    return (current,volume,qcfs)
+    var current = source
+    current.gridPolicy = .qcfsV3Enumerated
+    var reconstruction: SchemaGANReconstructionOutput?
+    var qcfs: QCFSInferenceResult?
+    if !current.cptPoints.isEmpty {
+      let result = CPTPipelineCoordinator.runPipeline(boundaryCoordinates: coordinates, cptPoints: current.cptPoints,
+        previousConsecutiveSufficientCount: 0, gridPolicy: current.gridPolicy, distancePolicy: current.cptDistancePolicy,
+        assessmentProject: current, onEvaluation: { rec, output, _ in reconstruction = rec; qcfs = output })
+      current.latestRecommendation = result; current.stratigraphicEvidence = result.stratigraphicEvidence
+    } else { current.latestRecommendation = nil; current.stratigraphicEvidence = nil }
+    let volume = VoxelMeshSynthesizer.buildVolume(boundaryCoordinates: coordinates, cptPoints: current.cptPoints,
+      gridPolicy: current.gridPolicy, evaluatedReconstruction: reconstruction)
+    return (current, volume, qcfs)
   }
 
   init(project: Project? = nil) {

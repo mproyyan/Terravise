@@ -149,7 +149,7 @@ struct CPTGridConfig: Sendable {
     let selected = policy == .qcfsV3Enumerated ? qcfsShape(near: nx, ny, legacyNz) : (nx, ny, legacyNz)
     let finalNx = selected.0, finalNy = selected.1, nz = selected.2
     // Keep the deepest measured CPT within the selected vertical center range.
-    let finalDzM = policy == .legacyDynamic ? dzM : max(dzM, targetDepth / Double(nz - 1))
+    let finalDzM = policy == .legacyDynamic ? dzM : (targetDepth / Double(max(nz - 1, 1)))
     let dxM = policy == .legacyDynamic
       ? max(rawWidthM / Double(max(finalNx - 1, 1)), 1.0)
       : max((maxLon - minLon) * mPerDegLon / Double(finalNx - 1), 1e-6)

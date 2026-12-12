@@ -82,55 +82,98 @@ enum QCFSInferenceService {
     } catch {
       return .inferenceFailed("Input QC-FS tidak dapat dibentuk: \(error.localizedDescription)")
     }
-    guard let modelURL = overrideModelURL ?? Bundle.main.url(forResource: modelName, withExtension: "mlmodelc") else {
+    let resolvedModelURL = overrideModelURL
+      ?? Bundle.main.url(forResource: modelName, withExtension: "mlmodelc")
+      ?? Bundle(for: QCFS_CNN_V3.self).url(forResource: modelName, withExtension: "mlmodelc")
+    guard let modelURL = resolvedModelURL else {
       return .inferenceFailed("Model Core ML \(modelName) tidak ada di bundle aplikasi.")
     }
     do {
-      let configuration = MLModelConfiguration()
-      let model = try MLModel(contentsOf: modelURL, configuration: configuration)
       let provider = try MLDictionaryFeatureProvider(dictionary: ["input_volume": MLFeatureValue(multiArray: prepared.input)])
-      let prediction = try model.prediction(from: provider)
-      guard let residual = prediction.featureValue(for: "residual")?.multiArrayValue,
-            residual.shape.map(\.intValue) == [1, 2, grid.nz, grid.ny, grid.nx] else {
-        return .inferenceFailed("Output residual QC-FS memiliki bentuk yang tidak sesuai.")
-      }
-      let count = grid.nx * grid.ny * grid.nz
-      var qc = Array(repeating: Array(repeating: Array(repeating: 0.0, count: grid.nz), count: grid.ny), count: grid.nx)
-      var fs = qc
-      var observedMask = Array(repeating: Array(repeating: Array(repeating: false, count: grid.nz), count: grid.ny), count: grid.nx)
-      var validMask = observedMask
-      for z in 0..<grid.nz {
-        for y in 0..<grid.ny {
-          for x in 0..<grid.nx {
-            let index = flatIndex(x: x, y: y, z: z, grid: grid)
-            let qCorrection = residual[index].doubleValue
-            let fCorrection = residual[count + index].doubleValue
-            guard qCorrection.isFinite, fCorrection.isFinite else {
-              return .inferenceFailed("Output residual QC-FS mengandung nilai tidak finite.")
-            }
-            let predictedQ = exp(log(max(prepared.idwQC[index], 1e-6)) + qCorrection)
-            let predictedF = exp(log(max(prepared.idwFS[index], 1e-8)) + fCorrection)
-            let q = prepared.observed[index] ? prepared.measuredQC[index] : predictedQ
-            let f = prepared.observed[index] ? prepared.measuredFS[index] : predictedF
-            guard q.isFinite, f.isFinite else {
-              return .inferenceFailed("Output fisik QC-FS mengandung nilai tidak finite.")
-            }
-            qc[x][y][z] = q
-            fs[x][y][z] = f * 1_000.0
-            observedMask[x][y][z] = prepared.observed[index]
-            validMask[x][y][z] = prepared.valid[index]
+      let computeUnitCandidates: [MLComputeUnits] = ProcessInfo.processInfo.isiOSAppOnMac
+        ? [.cpuOnly, .cpuAndGPU, .all]
+        : [.all, .cpuAndGPU, .cpuOnly]
+
+      let nZero = NSNumber(value: 0)
+      let nOne = NSNumber(value: 1)
+      let zNums = (0..<grid.nz).map { NSNumber(value: $0) }
+      let yNums = (0..<grid.ny).map { NSNumber(value: $0) }
+      let xNums = (0..<grid.nx).map { NSNumber(value: $0) }
+
+      var lastReason = "All Core ML compute units failed."
+      for units in computeUnitCandidates {
+        let configuration = MLModelConfiguration()
+        configuration.computeUnits = units
+        do {
+          let model: MLModel
+          if overrideModelURL == nil, let wrapped = try? QCFS_CNN_V3(configuration: configuration).model {
+            model = wrapped
+          } else {
+            model = try MLModel(contentsOf: modelURL, configuration: configuration)
           }
+          let prediction = try model.prediction(from: provider)
+          guard let residual = prediction.featureValue(for: "residual")?.multiArrayValue,
+                residual.shape.map(\.intValue) == [1, 2, grid.nz, grid.ny, grid.nx] else {
+            lastReason = "Output residual QC-FS memiliki bentuk yang tidak sesuai."
+            continue
+          }
+          var qc = Array(repeating: Array(repeating: Array(repeating: 0.0, count: grid.nz), count: grid.ny), count: grid.nx)
+          var fs = qc
+          var observedMask = Array(repeating: Array(repeating: Array(repeating: false, count: grid.nz), count: grid.ny), count: grid.nx)
+          var validMask = observedMask
+          var unitValid = true
+
+          decodeLoop: for z in 0..<grid.nz {
+            let zN = zNums[z]
+            for y in 0..<grid.ny {
+              let yN = yNums[y]
+              for x in 0..<grid.nx {
+                let xN = xNums[x]
+                let index = flatIndex(x: x, y: y, z: z, grid: grid)
+                // Use 5D multi-dimensional coordinate indexing so padded Metal/ANE strides are respected
+                let qCorrection = residual[[nZero, nZero, zN, yN, xN]].doubleValue
+                let fCorrection = residual[[nZero, nOne, zN, yN, xN]].doubleValue
+                guard qCorrection.isFinite, fCorrection.isFinite else {
+                  lastReason = "Output residual QC-FS mengandung nilai tidak finite."
+                  unitValid = false
+                  break decodeLoop
+                }
+                let predictedQ = exp(log(max(prepared.idwQC[index], 1e-6)) + qCorrection)
+                let predictedF = exp(log(max(prepared.idwFS[index], 1e-8)) + fCorrection)
+                let q = prepared.observed[index] ? prepared.measuredQC[index] : predictedQ
+                let f = prepared.observed[index] ? prepared.measuredFS[index] : predictedF
+                guard q.isFinite, f.isFinite else {
+                  lastReason = "Output fisik QC-FS mengandung nilai tidak finite."
+                  unitValid = false
+                  break decodeLoop
+                }
+                qc[x][y][z] = q
+                fs[x][y][z] = f * 1_000.0
+                observedMask[x][y][z] = prepared.observed[index]
+                validMask[x][y][z] = prepared.valid[index]
+              }
+            }
+          }
+
+          if unitValid {
+            let provenance = cptPoints.contains(where: { $0.file.isDemo }) ? "Demo CPT" : "Imported CPT measurements"
+            var volume = QCFSVolume(
+              grid: grid, qcMPa: qc, fsKPa: fs, observedMask: observedMask,
+              validMask: validMask, modelName: modelName,
+              inputProvenance: provenance,
+              cptSitesXY: icReconstruction.observedSitesXY.map { ($0.ix, $0.iy) }
+            )
+            volume.icReconstruction = icReconstruction
+            return .coreML(volume)
+          }
+        } catch {
+          lastReason = error.localizedDescription
+#if DEBUG
+          print("[QCFS] Core ML failed with computeUnits=\(units.rawValue): \(error)")
+#endif
         }
       }
-      let provenance = cptPoints.contains(where: { $0.file.isDemo }) ? "Demo CPT" : "Imported CPT measurements"
-      var volume = QCFSVolume(
-        grid: grid, qcMPa: qc, fsKPa: fs, observedMask: observedMask,
-        validMask: validMask, modelName: modelName,
-        inputProvenance: provenance,
-        cptSitesXY: icReconstruction.observedSitesXY.map { ($0.ix, $0.iy) }
-      )
-      volume.icReconstruction = icReconstruction
-      return .coreML(volume)
+      return .inferenceFailed("Inference QC-FS gagal: \(lastReason)")
     } catch {
       return .inferenceFailed("Inference QC-FS gagal: \(error.localizedDescription)")
     }
@@ -176,16 +219,16 @@ enum QCFSInferenceService {
     for (siteIndex, point) in sitePoints.enumerated() {
       let site = reconstruction.observedSitesXY[siteIndex]
       let rows = point.rows.sorted { $0.depth < $1.depth }
-      guard rows.allSatisfy({ $0.depth.isFinite && $0.depth >= 0 && $0.coneResistance.isFinite && $0.coneResistance > 0 && $0.localFriction.isFinite && $0.localFriction >= 0 }),
+      guard rows.allSatisfy({ $0.depth.isFinite && $0.depth >= 0 && $0.coneResistance.isFinite && $0.coneResistance >= 0 && $0.localFriction.isFinite && $0.localFriction >= 0 }),
             zip(rows, rows.dropFirst()).allSatisfy({ $0.depth < $1.depth }) else {
         throw PreparationError.incomplete("Profil qc/fs CPT-\(siteIndex + 1) berisi nilai atau kedalaman tidak valid.")
       }
       for z in 0..<grid.nz where reconstruction.observedMask[site.ix][site.iy][z] {
         let depth = Double(z) * grid.dzM
-        // The Ic pipeline accepts half-cell edge coverage. QC-FS does not extrapolate measured qc/fs.
-        guard depth >= rows[0].depth, depth <= rows[rows.count - 1].depth else { continue }
+        guard depth >= rows[0].depth - (0.5 * grid.dzM) - 1e-6,
+              depth <= rows[rows.count - 1].depth + (0.5 * grid.dzM) + 1e-6 else { continue }
         let index = flatIndex(x: site.ix, y: site.iy, z: z, grid: grid)
-        measuredQC[index] = interpolate(depth, rows: rows, keyPath: \.coneResistance)
+        measuredQC[index] = max(interpolate(depth, rows: rows, keyPath: \.coneResistance), 1e-3)
         measuredFS[index] = interpolate(depth, rows: rows, keyPath: \.localFriction) / 1_000.0
         observed[index] = true
       }
@@ -222,9 +265,17 @@ enum QCFSInferenceService {
       }
     }
     let input = try MLMultiArray(shape: [1, 9, NSNumber(value: grid.nz), NSNumber(value: grid.ny), NSNumber(value: grid.nx)], dataType: .float32)
+    let nZero = NSNumber(value: 0)
+    let cNums = (0..<9).map { NSNumber(value: $0) }
+    let zNums = (0..<grid.nz).map { NSNumber(value: $0) }
+    let yNums = (0..<grid.ny).map { NSNumber(value: $0) }
+    let xNums = (0..<grid.nx).map { NSNumber(value: $0) }
     for z in 0..<grid.nz {
+      let zN = zNums[z]
       for y in 0..<grid.ny {
+        let yN = yNums[y]
         for x in 0..<grid.nx {
+          let xN = xNums[x]
           let index = flatIndex(x: x, y: y, z: z, grid: grid)
           let channelValues = [
             log(max(idwQC[index], 1e-6) / qcReferenceMPa),
@@ -237,7 +288,9 @@ enum QCFSInferenceService {
             (Double(y) + 0.5) / Double(grid.ny),
             (Double(z) + 0.5) / Double(grid.nz)
           ]
-          for channel in 0..<9 { input[channel * n + index] = NSNumber(value: Float(channelValues[channel])) }
+          for channel in 0..<9 {
+            input[[nZero, cNums[channel], zN, yN, xN]] = NSNumber(value: Float(channelValues[channel]))
+          }
         }
       }
     }

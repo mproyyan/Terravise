@@ -710,10 +710,12 @@ private struct MinimapDirectGestureOverlay: UIViewRepresentable {
 
     private weak var hostView: UIView?
     private var prevPanTranslation: CGPoint = .zero
+    private var prevScrollTranslation: CGPoint = .zero
     private var pinchStartDistance: Float = 45.0
     private var prevRotationRadians: CGFloat = 0
 
     private var panRecognizer: UIPanGestureRecognizer!
+    private var scrollZoomRecognizer: UIPanGestureRecognizer!
     private var pinchRecognizer: UIPinchGestureRecognizer!
     private var rotationRecognizer: UIRotationGestureRecognizer!
     private var singleTapRecognizer: UITapGestureRecognizer!
@@ -786,6 +788,15 @@ private struct MinimapDirectGestureOverlay: UIViewRepresentable {
       singleTap.delegate = self
       view.addGestureRecognizer(singleTap)
       singleTapRecognizer = singleTap
+
+      // Mac scroll-wheel / trackpad scroll to zoom minimap
+      let scrollZoom = UIPanGestureRecognizer(target: self, action: #selector(handleScrollZoom(_:)))
+      scrollZoom.allowedTouchTypes = []
+      scrollZoom.allowedScrollTypesMask = [.continuous, .discrete]
+      scrollZoom.cancelsTouchesInView = false
+      scrollZoom.delegate = self
+      view.addGestureRecognizer(scrollZoom)
+      scrollZoomRecognizer = scrollZoom
     }
 
     func gestureRecognizer(
@@ -857,6 +868,36 @@ private struct MinimapDirectGestureOverlay: UIViewRepresentable {
       case .changed:
         let scale = max(Float(recognizer.scale), 1e-3)
         let rawDist = pinchStartDistance / scale
+        let clampedDist = min(
+          max(rawDist, cameraController.minDistance),
+          maxAllowed3DDistanceFromMinimap
+        )
+        cameraController.setDistanceFromMinimap(clampedDist)
+        onCameraChanged()
+
+      case .ended, .cancelled, .failed:
+        setInteracting(false)
+
+      default:
+        break
+      }
+    }
+
+    @objc private func handleScrollZoom(_ recognizer: UIPanGestureRecognizer) {
+      guard let view = hostView else { return }
+
+      switch recognizer.state {
+      case .began:
+        setInteracting(true)
+        cameraController.stopInertia()
+        prevScrollTranslation = .zero
+
+      case .changed:
+        let current = recognizer.translation(in: view)
+        let deltaY = Float(current.y - prevScrollTranslation.y)
+        prevScrollTranslation = current
+        let factor = exp(-deltaY * 0.004)
+        let rawDist = cameraController.distance * factor
         let clampedDist = min(
           max(rawDist, cameraController.minDistance),
           maxAllowed3DDistanceFromMinimap

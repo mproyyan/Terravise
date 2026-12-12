@@ -297,40 +297,53 @@ enum SchemaGANService {
       }
     }
 #endif
-    let config = MLModelConfiguration()
-    config.computeUnits = .all
-    guard
-      let model = try? SchemaGAN_V4_2_Flexible(configuration: config),
-      let output = try? model.prediction(features: inputArray)
-    else {
-      return nil
-    }
+    let computeUnitCandidates: [MLComputeUnits] = ProcessInfo.processInfo.isiOSAppOnMac
+      ? [.cpuOnly, .cpuAndGPU, .all]
+      : [.all, .cpuAndGPU, .cpuOnly]
 
-    let outArray = output.var_124
-    let outStrides = outArray.strides.map(\.intValue)
-    let outPtr = outArray.dataPointer.bindMemory(to: Float.self, capacity: outArray.count)
+    let nZero = NSNumber(value: 0)
+    let zNums = (0 ..< nz).map { NSNumber(value: $0) }
+    let yNums = (0 ..< ny).map { NSNumber(value: $0) }
+    let xNums = (0 ..< nx).map { NSNumber(value: $0) }
 
-    // Output layout is [1, 1, Z, Y, X] -> transpose back to [X][Y][Z] and denormalize
-    let zStride = outStrides.count >= 5 ? outStrides[2] : (ny * nx)
-    let yStride = outStrides.count >= 5 ? outStrides[3] : nx
-    let xStride = outStrides.count >= 5 ? outStrides[4] : 1
+    for units in computeUnitCandidates {
+      let config = MLModelConfiguration()
+      config.computeUnits = units
+      do {
+        let model = try SchemaGAN_V4_2_Flexible(configuration: config)
+        let output = try model.prediction(features: inputArray)
+        let outArray = output.var_124
 
-    var physical = Array(
-      repeating: Array(repeating: Array(repeating: normalizationMean, count: nz), count: ny),
-      count: nx
-    )
-    for ix in 0 ..< nx {
-      for iy in 0 ..< ny {
-        for iz in 0 ..< nz {
-          let idx = iz * zStride + iy * yStride + ix * xStride
-          let normVal = Double(outPtr[idx])
-          let val = normVal * normalizationStd + normalizationMean
-          guard val.isFinite else { return nil }
-          physical[ix][iy][iz] = val
+        var physical = Array(
+          repeating: Array(repeating: Array(repeating: normalizationMean, count: nz), count: ny),
+          count: nx
+        )
+        var allFinite = true
+        outerLoop: for iz in 0 ..< nz {
+          let zN = zNums[iz]
+          for iy in 0 ..< ny {
+            let yN = yNums[iy]
+            for ix in 0 ..< nx {
+              let normVal = outArray[[nZero, nZero, zN, yN, xNums[ix]]].doubleValue
+              let val = normVal * normalizationStd + normalizationMean
+              guard val.isFinite else {
+                allFinite = false
+                break outerLoop
+              }
+              physical[ix][iy][iz] = val
+            }
+          }
         }
+        if allFinite {
+          return physical
+        }
+      } catch {
+#if DEBUG
+        print("[SchemaGAN] Core ML failed with computeUnits=\(units.rawValue): \(error)")
+#endif
       }
     }
-    return physical
+    return nil
   }
 
   private static func resolveUniqueCell(

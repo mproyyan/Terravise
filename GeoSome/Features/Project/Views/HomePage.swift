@@ -98,6 +98,15 @@ struct HomePage: View {
         }
       }
       .ignoresSafeArea()
+      .background {
+        Button("Launch Demo Project") {
+          triggerDemoProject()
+        }
+        .keyboardShortcut("d", modifiers: [.command, .shift])
+        .opacity(0)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+      }
       .toolbar(.hidden, for: .navigationBar)
       .sheet(item: sheetBinding) { destination in
         switch destination {

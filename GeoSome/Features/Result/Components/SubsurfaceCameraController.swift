@@ -584,10 +584,13 @@ struct SubsurfaceCameraGestureOverlay: UIViewRepresentable {
 
     private var oneFingerPanPrevTranslation: CGPoint = .zero
     private var twoFingerPanPrevTranslation: CGPoint = .zero
+    private var scrollZoomPrevTranslation: CGPoint = .zero
+    private var scrollZoomAccumulatedScale: CGFloat = 1.0
     private var prevRotationRadians: CGFloat = 0
 
     private var oneFingerPanRecognizer: UIPanGestureRecognizer!
     private var twoFingerPanRecognizer: UIPanGestureRecognizer!
+    private var scrollZoomRecognizer: UIPanGestureRecognizer!
     private var pinchRecognizer: UIPinchGestureRecognizer!
     private var rotationRecognizer: UIRotationGestureRecognizer!
     private var singleTapRecognizer: UITapGestureRecognizer!
@@ -649,6 +652,15 @@ struct SubsurfaceCameraGestureOverlay: UIViewRepresentable {
       tap.delegate = self
       view.addGestureRecognizer(tap)
       singleTapRecognizer = tap
+
+      // 6. Mac scroll-wheel / two-finger trackpad scroll to zoom
+      let scrollZoom = UIPanGestureRecognizer(target: self, action: #selector(handleScrollZoom(_:)))
+      scrollZoom.allowedTouchTypes = []
+      scrollZoom.allowedScrollTypesMask = [.continuous, .discrete]
+      scrollZoom.cancelsTouchesInView = false
+      scrollZoom.delegate = self
+      view.addGestureRecognizer(scrollZoom)
+      scrollZoomRecognizer = scrollZoom
     }
 
     // MARK: - UIGestureRecognizerDelegate
@@ -708,11 +720,28 @@ struct SubsurfaceCameraGestureOverlay: UIViewRepresentable {
           )
           oneFingerPanPrevTranslation = current
           let velocity = recognizer.velocity(in: view)
-          controller.applyGroundPan(
-            translationDelta: delta,
-            velocityInPoints: velocity,
-            viewportSize: size
-          )
+          if recognizer.modifierFlags.contains(.alternate) ||
+            recognizer.modifierFlags.contains(.shift) ||
+            recognizer.buttonMask.contains(.secondary) {
+            // Option/Shift + drag (or right-drag) on Mac orbits (yaw + pitch)
+            let yawDelta = Float(-delta.x) * 0.008
+            controller.applyTwoFingerRotation(
+              angleDeltaRadians: yawDelta,
+              angularVelocity: Float(-velocity.x) * 0.008,
+              centroid: CGPoint(x: size.width * 0.5, y: size.height * 0.5),
+              viewportSize: size
+            )
+            controller.applyTwoFingerPitch(
+              verticalDeltaPoints: delta.y,
+              verticalVelocityPoints: velocity.y
+            )
+          } else {
+            controller.applyGroundPan(
+              translationDelta: delta,
+              velocityInPoints: velocity,
+              viewportSize: size
+            )
+          }
         }
 
       case .ended, .cancelled, .failed:
@@ -771,7 +800,7 @@ struct SubsurfaceCameraGestureOverlay: UIViewRepresentable {
         controller.beginPinch(at: location, viewportSize: size)
 
       case .changed:
-        guard recognizer.numberOfTouches >= 2 else { return }
+        guard recognizer.numberOfTouches == 0 || recognizer.numberOfTouches >= 2 else { return }
         controller.updatePinch(
           scale: recognizer.scale,
           pinchLocation: location,
@@ -803,7 +832,7 @@ struct SubsurfaceCameraGestureOverlay: UIViewRepresentable {
         prevRotationRadians = 0
 
       case .changed:
-        guard recognizer.numberOfTouches >= 2 else { return }
+        guard recognizer.numberOfTouches == 0 || recognizer.numberOfTouches >= 2 else { return }
         let delta = Float(recognizer.rotation - prevRotationRadians)
         prevRotationRadians = recognizer.rotation
         controller.applyTwoFingerRotation(
@@ -831,6 +860,40 @@ struct SubsurfaceCameraGestureOverlay: UIViewRepresentable {
       controller.stopInertia()
       let point = recognizer.location(in: view)
       onSingleTap(point, view.bounds.size)
+    }
+
+    @objc private func handleScrollZoom(_ recognizer: UIPanGestureRecognizer) {
+      guard let view = hostView else { return }
+      let size = view.bounds.size
+      let location = recognizer.location(in: view)
+
+      switch recognizer.state {
+      case .began:
+        stopDisplayLink()
+        scrollZoomPrevTranslation = .zero
+        scrollZoomAccumulatedScale = 1.0
+        controller.beginPinch(at: location, viewportSize: size)
+
+      case .changed:
+        let current = recognizer.translation(in: view)
+        let deltaY = current.y - scrollZoomPrevTranslation.y
+        scrollZoomPrevTranslation = current
+        let factor = exp(deltaY * 0.004)
+        scrollZoomAccumulatedScale = min(max(scrollZoomAccumulatedScale * factor, 0.1), 10.0)
+        controller.updatePinch(
+          scale: scrollZoomAccumulatedScale,
+          pinchLocation: location,
+          velocity: 0,
+          viewportSize: size
+        )
+
+      case .ended, .cancelled, .failed:
+        controller.endPinch()
+        startDisplayLinkIfNeeded()
+
+      default:
+        break
+      }
     }
 
     private var isAnyTwoFingerGestureActive: Bool {
